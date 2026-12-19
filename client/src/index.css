@@ -1,0 +1,13 @@
+html, body, #root { margin: 0; min-height: 100%; }
+body { background: #f5f5f5; }
+
+/* iOS Safari zooms the page when an input font is under 16px */
+input, select, textarea { font-size: 16px !important; }
+
+/* Wide tables scroll inside themselves instead of breaking the page */
+.ant-table-wrapper { overflow-x: auto; }
+
+@media (max-width: 991px) {
+  .page-content { margin: 8px !important; }
+  .ant-card-body { padding: 12px !important; }
+}
