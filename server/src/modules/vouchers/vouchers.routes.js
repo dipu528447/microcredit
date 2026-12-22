@@ -213,148 +213,148 @@ const voucherSchema = z.object({
 //   res.json(rows);
 // });
 
-// router.post('/', async (req, res) => {
-//   const parsed = voucherSchema.safeParse(req.body);
-//   if (!parsed.success) return bad(res, parsed);
-//   const d = parsed.data;
-//   d.lines = d.lines
-//     .map((l) => ({ ...l, savings: round2(l.savings), additional: round2(l.additional), loan: round2(l.loan) }))
-//     .filter((l) => l.savings > 0 || l.additional > 0 || l.loan > 0);
-//   if (d.lines.length === 0) return res.status(400).json({ message: 'Enter at least one amount' });
+router.post('/', async (req, res) => {
+  const parsed = voucherSchema.safeParse(req.body);
+  if (!parsed.success) return bad(res, parsed);
+  const d = parsed.data;
+  d.lines = d.lines
+    .map((l) => ({ ...l, savings: round2(l.savings), additional: round2(l.additional), loan: round2(l.loan) }))
+    .filter((l) => l.savings > 0 || l.additional > 0 || l.loan > 0);
+  if (d.lines.length === 0) return res.status(400).json({ message: 'Enter at least one amount' });
 
-//   if (d.voucher_date > (await today()))
-//     return res.status(400).json({ message: 'Date cannot be in the future' });
-//   const ids = d.lines.map((l) => l.account_id);
-//   if (new Set(ids).size !== ids.length)
-//     return res.status(400).json({ message: 'A member appears twice in this voucher' });
+  if (d.voucher_date > (await today()))
+    return res.status(400).json({ message: 'Date cannot be in the future' });
+  const ids = d.lines.map((l) => l.account_id);
+  if (new Set(ids).size !== ids.length)
+    return res.status(400).json({ message: 'A member appears twice in this voucher' });
 
-//   const { product, groupId } = await resolveScope(req.user, d.product_id, d.group_id ?? null);
+  const { product, groupId } = await resolveScope(req.user, d.product_id, d.group_id ?? null);
 
-//   const conn = await pool.getConnection();
-//   try {
-//     await conn.beginTransaction();
-//     await conn.query('SELECT id FROM client_accounts WHERE id IN (?) FOR UPDATE', [ids]);
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query('SELECT id FROM client_accounts WHERE id IN (?) FOR UPDATE', [ids]);
 
-//     const sheet = await loadSheet(conn, req.user, product, groupId, d.voucher_date, ids);
-//     const byId = new Map(sheet.map((r) => [r.account_id, r]));
+    const sheet = await loadSheet(conn, req.user, product, groupId, d.voucher_date, ids);
+    const byId = new Map(sheet.map((r) => [r.account_id, r]));
 
-//     let mandC = 0, addC = 0, loanC = 0;
-//     for (const l of d.lines) {
-//       const row = byId.get(l.account_id);
-//       if (!row) throw fail(400, 'A selected member is not in this list. Reload the sheet and try again.');
-//       const label = `${row.client_code} ${row.name}`;
+    let mandC = 0, addC = 0, loanC = 0;
+    for (const l of d.lines) {
+      const row = byId.get(l.account_id);
+      if (!row) throw fail(400, 'A selected member is not in this list. Reload the sheet and try again.');
+      const label = `${row.client_code} ${row.name}`;
 
-//       if (l.savings > 0) {
-//         if (row.collected_today > 0) throw fail(400, `${label} already has a mandatory savings collection on this date`);
-//         if (product.product_type === 'dps' && l.savings > row.remaining)
-//           throw fail(400, `${label}: only ${row.remaining} is left to complete this DPS`);
-//         if (product.product_type === 'fdr' && cents(l.savings) !== cents(row.remaining))
-//           throw fail(400, `${label}: the FDR deposit must be exactly ${row.remaining}`);
-//       }
-//       if (l.additional > 0 && product.product_type !== 'general')
-//         throw fail(400, `${label}: additional savings are only for general products`);
-//       if (l.loan > 0) {
-//         if (!row.loan) throw fail(400, `${label} has no active loan`);
-//         if (row.loan.paid_today > 0) throw fail(400, `${label} already has a loan payment on this date`);
-//         if (cents(l.loan) > cents(row.loan.outstanding))
-//           throw fail(400, `${label}: the loan balance is only ${row.loan.outstanding}`);
-//       }
-//       mandC += cents(l.savings); addC += cents(l.additional); loanC += cents(l.loan);
-//     }
-//     const savingsC = mandC + addC;
+      if (l.savings > 0) {
+        if (row.collected_today > 0) throw fail(400, `${label} already has a mandatory savings collection on this date`);
+        if (product.product_type === 'dps' && l.savings > row.remaining)
+          throw fail(400, `${label}: only ${row.remaining} is left to complete this DPS`);
+        if (product.product_type === 'fdr' && cents(l.savings) !== cents(row.remaining))
+          throw fail(400, `${label}: the FDR deposit must be exactly ${row.remaining}`);
+      }
+      if (l.additional > 0 && product.product_type !== 'general')
+        throw fail(400, `${label}: additional savings are only for general products`);
+      if (l.loan > 0) {
+        if (!row.loan) throw fail(400, `${label} has no active loan`);
+        if (row.loan.paid_today > 0) throw fail(400, `${label} already has a loan payment on this date`);
+        if (cents(l.loan) > cents(row.loan.outstanding))
+          throw fail(400, `${label}: the loan balance is only ${row.loan.outstanding}`);
+      }
+      mandC += cents(l.savings); addC += cents(l.additional); loanC += cents(l.loan);
+    }
+    const savingsC = mandC + addC;
 
-//     const voucherNo = await nextVoucherNo(conn);
-//     const [v] = await conn.query(
-//       `INSERT INTO vouchers (voucher_no, voucher_date, product_id, group_id, total, savings_total, additional_total,
-//                              loan_total, member_count, note, created_by)
-//        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-//       [voucherNo, d.voucher_date, product.id, groupId, (savingsC + loanC) / 100, savingsC / 100, addC / 100,
-//        loanC / 100, d.lines.length, d.note || null, req.user.id]);
+    const voucherNo = await nextVoucherNo(conn);
+    const [v] = await conn.query(
+      `INSERT INTO vouchers (voucher_no, voucher_date, product_id, group_id, total, savings_total, additional_total,
+                             loan_total, member_count, note, created_by)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      [voucherNo, d.voucher_date, product.id, groupId, (savingsC + loanC) / 100, savingsC / 100, addC / 100,
+       loanC / 100, d.lines.length, d.note || null, req.user.id]);
 
-//     // savings, one transaction per type
-//     const tx = [];
-//     for (const l of d.lines) {
-//       if (l.savings > 0) tx.push([l.account_id, v.insertId, d.voucher_date, 'deposit', 'mandatory', l.savings, req.user.id]);
-//       if (l.additional > 0) tx.push([l.account_id, v.insertId, d.voucher_date, 'deposit', 'additional', l.additional, req.user.id]);
-//     }
-//     if (tx.length) {
-//       await conn.query(
-//         `INSERT INTO savings_transactions (client_account_id, voucher_id, tx_date, type, savings_type, amount, created_by)
-//          VALUES ?`, [tx]);
-//       for (const l of d.lines.filter((x) => x.savings > 0 || x.additional > 0)) {
-//         await conn.query(
-//           `UPDATE client_accounts SET savings_balance = savings_balance + ?,
-//                   mandatory_balance = mandatory_balance + ?, additional_balance = additional_balance + ? WHERE id=?`,
-//           [round2(l.savings + l.additional), l.savings, l.additional, l.account_id]);
-//       }
-//     }
+    // savings, one transaction per type
+    const tx = [];
+    for (const l of d.lines) {
+      if (l.savings > 0) tx.push([l.account_id, v.insertId, d.voucher_date, 'deposit', 'mandatory', l.savings, req.user.id]);
+      if (l.additional > 0) tx.push([l.account_id, v.insertId, d.voucher_date, 'deposit', 'additional', l.additional, req.user.id]);
+    }
+    if (tx.length) {
+      await conn.query(
+        `INSERT INTO savings_transactions (client_account_id, voucher_id, tx_date, type, savings_type, amount, created_by)
+         VALUES ?`, [tx]);
+      for (const l of d.lines.filter((x) => x.savings > 0 || x.additional > 0)) {
+        await conn.query(
+          `UPDATE client_accounts SET savings_balance = savings_balance + ?,
+                  mandatory_balance = mandatory_balance + ?, additional_balance = additional_balance + ? WHERE id=?`,
+          [round2(l.savings + l.additional), l.savings, l.additional, l.account_id]);
+      }
+    }
 
-//     // loan installments: oldest installment first, interest before principal
-//     let principalC = 0, interestC = 0;
-//     for (const l of d.lines.filter((x) => x.loan > 0)) {
-//       const loan = byId.get(l.account_id).loan;
-//       const [sch] = await conn.query(
-//         `SELECT * FROM loan_schedule
-//          WHERE loan_id=? AND (amount_due - principal_paid - interest_paid) > 0
-//          ORDER BY installment_no FOR UPDATE`, [loan.loan_id]);
+    // loan installments: oldest installment first, interest before principal
+    let principalC = 0, interestC = 0;
+    for (const l of d.lines.filter((x) => x.loan > 0)) {
+      const loan = byId.get(l.account_id).loan;
+      const [sch] = await conn.query(
+        `SELECT * FROM loan_schedule
+         WHERE loan_id=? AND (amount_due - principal_paid - interest_paid) > 0
+         ORDER BY installment_no FOR UPDATE`, [loan.loan_id]);
 
-//       let left = cents(l.loan), pSum = 0, iSum = 0;
-//       const allocs = [];
-//       for (const s of sch) {
-//         if (left <= 0) break;
-//         const rem = cents(s.amount_due) - cents(s.principal_paid) - cents(s.interest_paid);
-//         const intRem = cents(s.interest_due) - cents(s.interest_paid);
-//         const take = Math.min(rem, left);
-//         const i = Math.min(take, intRem);
-//         const p = take - i;
-//         await conn.query(
-//           'UPDATE loan_schedule SET principal_paid = principal_paid + ?, interest_paid = interest_paid + ? WHERE id=?',
-//           [p / 100, i / 100, s.id]);
-//         allocs.push([v.insertId, loan.loan_id, s.id, p / 100, i / 100]);
-//         pSum += p; iSum += i; left -= take;
-//       }
-//       if (left > 0) throw fail(400, 'The loan payment is more than the loan balance');
+      let left = cents(l.loan), pSum = 0, iSum = 0;
+      const allocs = [];
+      for (const s of sch) {
+        if (left <= 0) break;
+        const rem = cents(s.amount_due) - cents(s.principal_paid) - cents(s.interest_paid);
+        const intRem = cents(s.interest_due) - cents(s.interest_paid);
+        const take = Math.min(rem, left);
+        const i = Math.min(take, intRem);
+        const p = take - i;
+        await conn.query(
+          'UPDATE loan_schedule SET principal_paid = principal_paid + ?, interest_paid = interest_paid + ? WHERE id=?',
+          [p / 100, i / 100, s.id]);
+        allocs.push([v.insertId, loan.loan_id, s.id, p / 100, i / 100]);
+        pSum += p; iSum += i; left -= take;
+      }
+      if (left > 0) throw fail(400, 'The loan payment is more than the loan balance');
 
-//       await conn.query(
-//         `INSERT INTO loan_payments (voucher_id, loan_id, client_account_id, pay_date, amount, principal, interest)
-//          VALUES (?,?,?,?,?,?,?)`,
-//         [v.insertId, loan.loan_id, l.account_id, d.voucher_date, l.loan, pSum / 100, iSum / 100]);
-//       await conn.query(
-//         'INSERT INTO loan_payment_allocations (voucher_id, loan_id, schedule_id, principal, interest) VALUES ?', [allocs]);
+      await conn.query(
+        `INSERT INTO loan_payments (voucher_id, loan_id, client_account_id, pay_date, amount, principal, interest)
+         VALUES (?,?,?,?,?,?,?)`,
+        [v.insertId, loan.loan_id, l.account_id, d.voucher_date, l.loan, pSum / 100, iSum / 100]);
+      await conn.query(
+        'INSERT INTO loan_payment_allocations (voucher_id, loan_id, schedule_id, principal, interest) VALUES ?', [allocs]);
 
-//       const [open] = await conn.query(
-//         `SELECT COUNT(*) AS n FROM loan_schedule
-//          WHERE loan_id=? AND (amount_due - principal_paid - interest_paid) > 0.001`, [loan.loan_id]);
-//       if (open[0].n === 0) await conn.query("UPDATE loans SET status='closed' WHERE id=?", [loan.loan_id]);
+      const [open] = await conn.query(
+        `SELECT COUNT(*) AS n FROM loan_schedule
+         WHERE loan_id=? AND (amount_due - principal_paid - interest_paid) > 0.001`, [loan.loan_id]);
+      if (open[0].n === 0) await conn.query("UPDATE loans SET status='closed' WHERE id=?", [loan.loan_id]);
 
-//       principalC += pSum; interestC += iSum;
-//     }
+      principalC += pSum; interestC += iSum;
+    }
 
-//     const lines = [{ code: CASH, debit: (savingsC + loanC) / 100 }];
-//     if (savingsC) lines.push({ code: SAVINGS_ACCOUNT[product.product_type], credit: savingsC / 100 });
-//     if (principalC) lines.push({ code: LOANS_RECEIVABLE, credit: principalC / 100 });
-//     if (interestC) lines.push({ code: INTEREST_INCOME, credit: interestC / 100 });
+    const lines = [{ code: CASH, debit: (savingsC + loanC) / 100 }];
+    if (savingsC) lines.push({ code: SAVINGS_ACCOUNT[product.product_type], credit: savingsC / 100 });
+    if (principalC) lines.push({ code: LOANS_RECEIVABLE, credit: principalC / 100 });
+    if (interestC) lines.push({ code: INTEREST_INCOME, credit: interestC / 100 });
 
-//     const journalId = await postJournal(conn, {
-//       date: d.voucher_date, description: `Collection ${voucherNo} (${product.code})`,
-//       source: 'voucher', sourceId: v.insertId, userId: req.user.id, lines,
-//     });
-//     await conn.query('UPDATE vouchers SET journal_id=? WHERE id=?', [journalId, v.insertId]);
+    const journalId = await postJournal(conn, {
+      date: d.voucher_date, description: `Collection ${voucherNo} (${product.code})`,
+      source: 'voucher', sourceId: v.insertId, userId: req.user.id, lines,
+    });
+    await conn.query('UPDATE vouchers SET journal_id=? WHERE id=?', [journalId, v.insertId]);
 
-//     await conn.commit();
-//     await audit(req.user.id, 'voucher.create', 'voucher', v.insertId,
-//       { voucher_no: voucherNo, mandatory: mandC / 100, additional: addC / 100, loan: loanC / 100, members: d.lines.length });
-//     res.status(201).json({
-//       id: v.insertId, voucher_no: voucherNo, total: (savingsC + loanC) / 100,
-//       savings: savingsC / 100, mandatory: mandC / 100, additional: addC / 100, loan: loanC / 100,
-//     });
-//   } catch (e) {
-//     await conn.rollback();
-//     throw e;
-//   } finally {
-//     conn.release();
-//   }
-// });
+    await conn.commit();
+    await audit(req.user.id, 'voucher.create', 'voucher', v.insertId,
+      { voucher_no: voucherNo, mandatory: mandC / 100, additional: addC / 100, loan: loanC / 100, members: d.lines.length });
+    res.status(201).json({
+      id: v.insertId, voucher_no: voucherNo, total: (savingsC + loanC) / 100,
+      savings: savingsC / 100, mandatory: mandC / 100, additional: addC / 100, loan: loanC / 100,
+    });
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+});
 /* ------------------------- collected summary (with fees) ------------------------- */
 
 const FEE_KEYS = ['admission', 'passbook', 'share', 'loan_application', 'risk_fund', 'dropout'];
