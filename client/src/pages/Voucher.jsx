@@ -203,7 +203,7 @@ const memberCell = (r) => (
 
 const isEntered = (v) => num(v?.s) > 0 || num(v?.a) > 0 || num(v?.l) > 0;
 
-const Row = memo(function Row({ cols, r, i, v, ctx }) {
+const EntryRow = memo(function EntryRow({ cols, r, i, v, ctx }) {
   return (
     <tr style={{ background: isEntered(v) ? "#f6ffed" : undefined }}>
       {cols.map((c) => (
@@ -721,7 +721,7 @@ function CollectionEntry() {
                 </thead>
                 <tbody>
                   {rows.map((r, i) => (
-                    <Row
+                    <EntryRow
                       key={r.account_id}
                       cols={cols}
                       r={r}
