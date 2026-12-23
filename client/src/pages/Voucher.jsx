@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
@@ -6,8 +6,8 @@ import {
   Card,
   Col,
   DatePicker,
+  Grid,
   Input,
-  InputNumber,
   Modal,
   Row,
   Segmented,
@@ -18,7 +18,6 @@ import {
   Tag,
   message,
 } from "antd";
-import FeeList from "../components/FeeList";
 import { SearchOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import api from "../api/axios";
@@ -26,10 +25,12 @@ import { useAuth } from "../auth/AuthContext";
 import ResponsiveTable from "../components/ResponsiveTable";
 import CollectionSheetTab from "../components/CollectionSheetTab";
 import CollectionSummaryTab from "../components/CollectionSummaryTab";
+import FeeList from "../components/FeeList";
 
 const FMT = "YYYY-MM-DD";
 const fmt = (n) =>
   Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+const num = (x) => Number(x) || 0;
 const errMsg = (e) => e.response?.data?.message || "Something went wrong";
 const DAY_INDEX = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
 const DAY_NAME = {
@@ -42,17 +43,246 @@ const DAY_NAME = {
   sat: "Saturday",
 };
 const noFuture = (d) => d && d.isAfter(dayjs(), "day");
-const red = (v) =>
-  v > 0 ? <span style={{ color: "#cf1322" }}>{fmt(v)}</span> : "-";
+const redText = (v) =>
+  v > 0 ? (
+    <span style={{ color: "#cf1322" }}>{fmt(v)}</span>
+  ) : (
+    <span style={{ color: "#bbb" }}>-</span>
+  );
+
+/* ------------------------- entry widgets ------------------------- */
+
+// Moves to the same box in another row (Enter or arrow keys)
+const move = (field, from, dir, total) => {
+  for (let j = from + dir; j >= 0 && j < total; j += dir) {
+    const el = document.querySelector(`[data-nav="${field}-${j}"]`);
+    if (el) {
+      el.focus();
+      return;
+    }
+  }
+};
+
+function AmountInput({ field, index, total, value, onChange, over }) {
+  return (
+    <input
+      data-nav={`${field}-${index}`}
+      type="text"
+      inputMode="decimal"
+      autoComplete="off"
+      value={value ?? ""}
+      placeholder="0"
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => {
+        const v = e.target.value;
+        if (/^\d*\.?\d{0,2}$/.test(v)) onChange(v);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === "ArrowDown") {
+          e.preventDefault();
+          move(field, index, 1, total);
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          move(field, index, -1, total);
+        }
+      }}
+      style={{
+        width: "100%",
+        minWidth: 0,
+        height: 30,
+        textAlign: "right",
+        padding: "0 6px",
+        borderRadius: 6,
+        border: `1px solid ${over ? "#ff4d4f" : "#d9d9d9"}`,
+        background: over ? "#fff2f0" : "#fff",
+        outline: "none",
+      }}
+    />
+  );
+}
+
+const FullBtn = ({ onClick }) => (
+  <button
+    type="button"
+    tabIndex={-1}
+    onClick={onClick}
+    style={{
+      height: 30,
+      padding: "0 8px",
+      border: "1px solid #d9d9d9",
+      background: "#fafafa",
+      borderRadius: 6,
+      cursor: "pointer",
+      fontSize: 12,
+      flex: "none",
+    }}
+  >
+    Full
+  </button>
+);
+
+const mandCell = (r, i, v, ctx) => {
+  if (r.collected_today > 0)
+    return (
+      <Tag color="success" style={{ margin: 0 }}>
+        Collected {fmt(r.collected_today)}
+      </Tag>
+    );
+  const over = r.remaining != null && num(v?.s) > r.remaining + 0.001;
+  return (
+    <div style={{ display: "flex", gap: 4 }}>
+      <AmountInput
+        field="s"
+        index={i}
+        total={ctx.total}
+        value={v?.s}
+        over={over}
+        onChange={(x) => ctx.setAmt(r.account_id, "s", x)}
+      />
+      {ctx.fullMandatory && r.payable > 0 && (
+        <FullBtn
+          onClick={() => ctx.setAmt(r.account_id, "s", String(r.payable))}
+        />
+      )}
+    </div>
+  );
+};
+
+const addCell = (r, i, v, ctx) => (
+  <AmountInput
+    field="a"
+    index={i}
+    total={ctx.total}
+    value={v?.a}
+    onChange={(x) => ctx.setAmt(r.account_id, "a", x)}
+  />
+);
+
+const loanCell = (r, i, v, ctx) => {
+  if (!r.loan) return <span style={{ color: "#bbb" }}>-</span>;
+  if (r.loan.paid_today > 0)
+    return (
+      <Tag color="success" style={{ margin: 0 }}>
+        Collected {fmt(r.loan.paid_today)}
+      </Tag>
+    );
+  const over = num(v?.l) > r.loan.outstanding + 0.001;
+  return (
+    <div style={{ display: "flex", gap: 4 }}>
+      <AmountInput
+        field="l"
+        index={i}
+        total={ctx.total}
+        value={v?.l}
+        over={over}
+        onChange={(x) => ctx.setAmt(r.account_id, "l", x)}
+      />
+      {r.loan.payable > 0 && (
+        <FullBtn
+          onClick={() => ctx.setAmt(r.account_id, "l", String(r.loan.payable))}
+        />
+      )}
+    </div>
+  );
+};
+
+const memberCell = (r) => (
+  <div style={{ wordBreak: "break-word" }}>
+    <b>
+      {r.member_no ? `${r.member_no} - ` : ""}
+      {r.name}
+    </b>
+    {r.loan && (
+      <Tag color="blue" style={{ marginLeft: 6, marginRight: 0 }}>
+        Loan
+      </Tag>
+    )}
+    <div style={{ color: "#888", fontSize: 11 }}>{r.client_code}</div>
+  </div>
+);
+
+const isEntered = (v) => num(v?.s) > 0 || num(v?.a) > 0 || num(v?.l) > 0;
+
+const Row = memo(function Row({ cols, r, i, v, ctx }) {
+  return (
+    <tr style={{ background: isEntered(v) ? "#f6ffed" : undefined }}>
+      {cols.map((c) => (
+        <td
+          key={c.key}
+          style={{
+            padding: "4px 6px",
+            textAlign: c.align || "left",
+            verticalAlign: "middle",
+            borderBottom: "1px solid #f0f0f0",
+          }}
+        >
+          {c.render(r, i, v, ctx)}
+        </td>
+      ))}
+    </tr>
+  );
+});
+
+const MemberCard = memo(function MemberCard({ kind, r, i, v, ctx }) {
+  const lab = { fontSize: 11, color: "#888", marginBottom: 2 };
+  return (
+    <div
+      style={{
+        border: "1px solid #f0f0f0",
+        borderRadius: 8,
+        padding: 10,
+        background: isEntered(v) ? "#f6ffed" : "#fff",
+      }}
+    >
+      {memberCell(r)}
+      <div style={{ fontSize: 12, color: "#555", margin: "4px 0 8px" }}>
+        {kind === "fdr"
+          ? `Deposit ${fmt(r.demand)}`
+          : `Total savings ${fmt(r.savings_balance)}`}
+        {kind === "dps" &&
+          ` | Installment ${fmt(r.demand)} | Arrears ${fmt(r.arrears)} | Payable ${fmt(r.payable)}`}
+      </div>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: kind === "general" ? "1fr 1fr" : "1fr",
+          gap: 8,
+        }}
+      >
+        <div>
+          <div style={lab}>{kind === "general" ? "Mandatory" : "Received"}</div>
+          {mandCell(r, i, v, ctx)}
+        </div>
+        {kind === "general" && (
+          <div>
+            <div style={lab}>Additional</div>
+            {addCell(r, i, v, ctx)}
+          </div>
+        )}
+      </div>
+      {r.loan && (
+        <div style={{ marginTop: 8 }}>
+          <div style={{ fontSize: 12, color: "#555", marginBottom: 4 }}>
+            Loan: installment {fmt(r.loan.installment)} | overdue{" "}
+            {redText(r.loan.arrears)} | payable <b>{fmt(r.loan.payable)}</b>
+          </div>
+          {loanCell(r, i, v, ctx)}
+        </div>
+      )}
+    </div>
+  );
+});
 
 /* ------------------------- Collection entry ------------------------- */
 
 function CollectionEntry() {
   const qc = useQueryClient();
+  const screens = Grid.useBreakpoint();
+  const wide = !!screens.md;
   const [date, setDate] = useState(dayjs());
   const [productId, setProductId] = useState();
   const [groupId, setGroupId] = useState();
-  const [amounts, setAmounts] = useState({}); // { accountId: { s: mandatory, a: additional, l: loan } }
+  const [amounts, setAmounts] = useState({}); // { accountId: { s, a, l } as text }
   const [search, setSearch] = useState("");
   const [view, setView] = useState("all");
   const [note, setNote] = useState("");
@@ -98,6 +328,7 @@ function CollectionEntry() {
   const isDps = product?.product_type === "dps";
   const isFdr = product?.product_type === "fdr";
   const isGeneral = product?.product_type === "general";
+  const kind = isGeneral ? "general" : isDps ? "dps" : "fdr";
   const loanMembers = all.filter((r) => r.loan).length;
 
   const q = search.trim().toLowerCase();
@@ -111,16 +342,17 @@ function CollectionEntry() {
           .includes(q),
     );
 
-  const val = (id, k) => Number(amounts[id]?.[k]) || 0;
-  const setAmt = (id, k, v) =>
-    setAmounts((a) => ({ ...a, [id]: { ...a[id], [k]: v } }));
-
-  const entered = all.filter(
-    (r) =>
-      val(r.account_id, "s") > 0 ||
-      val(r.account_id, "a") > 0 ||
-      val(r.account_id, "l") > 0,
+  const setAmt = useCallback(
+    (id, k, val) => setAmounts((a) => ({ ...a, [id]: { ...a[id], [k]: val } })),
+    [],
   );
+  const ctx = useMemo(
+    () => ({ setAmt, total: rows.length, fullMandatory: !isGeneral }),
+    [setAmt, rows.length, isGeneral],
+  );
+
+  const val = (id, k) => num(amounts[id]?.[k]);
+  const entered = all.filter((r) => isEntered(amounts[r.account_id]));
   const mTotal = entered.reduce((s, r) => s + val(r.account_id, "s"), 0);
   const aTotal = entered.reduce((s, r) => s + val(r.account_id, "a"), 0);
   const lTotal = entered.reduce((s, r) => s + val(r.account_id, "l"), 0);
@@ -131,16 +363,22 @@ function CollectionEntry() {
     .filter((r) => r.loan && !r.loan.paid_today)
     .reduce((s, r) => s + r.loan.payable, 0);
 
+  const hasInvalid = entered.some(
+    (r) =>
+      (r.remaining != null && val(r.account_id, "s") > r.remaining + 0.001) ||
+      (r.loan && val(r.account_id, "l") > r.loan.outstanding + 0.001),
+  );
+
   const fillAll = () => {
     const next = {};
     all.forEach((r) => {
       next[r.account_id] = {
-        s: !r.collected_today && r.payable > 0 ? r.payable : null,
-        a: null,
+        s: !r.collected_today && r.payable > 0 ? String(r.payable) : "",
+        a: "",
         l:
           r.loan && !r.loan.paid_today && r.loan.payable > 0
-            ? r.loan.payable
-            : null,
+            ? String(r.loan.payable)
+            : "",
       };
     });
     setAmounts(next);
@@ -154,9 +392,14 @@ function CollectionEntry() {
       );
       setAmounts({});
       setNote("");
-      ["sheet", "vouchers", "client", "loans"].forEach((k) =>
-        qc.invalidateQueries({ queryKey: [k] }),
-      );
+      [
+        "sheet",
+        "vouchers",
+        "client",
+        "loans",
+        "voucher-fees",
+        "collection-summary",
+      ].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
     },
     onError: (e) => message.error(errMsg(e)),
   });
@@ -188,156 +431,122 @@ function CollectionEntry() {
     group?.meeting_day &&
     date.day() !== DAY_INDEX[group.meeting_day];
 
-  const columns = [
-    {
-      title: "Member",
-      dataIndex: "name",
-      key: "name",
-      render: (n, r) => (
-        <span>
-          {r.member_no ? `${r.member_no} - ` : ""}
-          {n}
-          {r.loan && (
-            <Tag color="blue" style={{ marginLeft: 6 }}>
-              Loan
-            </Tag>
-          )}
-          <div style={{ color: "#888", fontSize: 12 }}>{r.client_code}</div>
-        </span>
-      ),
-    },
-    {
-      title: "Total savings",
-      key: "bal",
-      render: (_, r) => (
-        <span>
-          <b>{fmt(r.savings_balance)}</b>
-          {isGeneral && (
-            <div style={{ color: "#888", fontSize: 12 }}>
-              Mandatory {fmt(r.mandatory_balance)} | Additional{" "}
-              {fmt(r.additional_balance)}
-            </div>
-          )}
-        </span>
-      ),
-    },
-    {
-      title: isDps ? "Installment" : isFdr ? "Deposit" : "Mandatory demand",
-      dataIndex: "demand",
-      key: "demand",
-      render: fmt,
-    },
-    ...(isDps
-      ? [{ title: "Arrears", dataIndex: "arrears", key: "arr", render: red }]
-      : []),
-    {
-      title: isGeneral ? "Mandatory payable" : "Payable",
-      dataIndex: "payable",
-      key: "payable",
-      render: (p) => <b>{fmt(p)}</b>,
-    },
-    {
-      title: isGeneral ? "Mandatory received" : "Received",
-      key: "sin",
-      render: (_, r) =>
-        r.collected_today > 0 ? (
-          <Tag color="success">Collected {fmt(r.collected_today)}</Tag>
-        ) : (
-          <Space.Compact>
-            <InputNumber
-              style={{ width: 110 }}
-              min={0}
-              max={r.remaining ?? undefined}
-              precision={2}
-              inputMode="decimal"
-              value={amounts[r.account_id]?.s}
-              onChange={(v) => setAmt(r.account_id, "s", v)}
-            />
-            <Button
-              disabled={r.payable <= 0}
-              onClick={() => setAmt(r.account_id, "s", r.payable)}
-            >
-              Full
-            </Button>
-          </Space.Compact>
-        ),
-    },
-    ...(isGeneral
-      ? [
-          {
-            title: "Additional received",
-            key: "ain",
-            render: (_, r) => (
-              <InputNumber
-                style={{ width: 120 }}
-                min={0}
-                precision={2}
-                inputMode="decimal"
-                value={amounts[r.account_id]?.a}
-                onChange={(v) => setAmt(r.account_id, "a", v)}
-              />
-            ),
-          },
-          {
-            title: "Loan installment",
-            key: "li",
-            render: (_, r) => (r.loan ? fmt(r.loan.installment) : "-"),
-          },
-          {
-            title: "Loan overdue",
-            key: "lo",
-            render: (_, r) => (r.loan ? red(r.loan.arrears) : "-"),
-          },
-          {
-            title: "Loan payable",
-            key: "lp",
-            render: (_, r) => (r.loan ? <b>{fmt(r.loan.payable)}</b> : "-"),
-          },
-          {
-            title: "Loan received",
-            key: "lin",
-            render: (_, r) => {
-              if (!r.loan) return "-";
-              if (r.loan.paid_today > 0)
-                return (
-                  <Tag color="success">Collected {fmt(r.loan.paid_today)}</Tag>
-                );
-              return (
-                <Space.Compact>
-                  <InputNumber
-                    style={{ width: 110 }}
-                    min={0}
-                    max={r.loan.outstanding}
-                    precision={2}
-                    inputMode="decimal"
-                    value={amounts[r.account_id]?.l}
-                    onChange={(v) => setAmt(r.account_id, "l", v)}
-                  />
-                  <Button
-                    disabled={r.loan.payable <= 0}
-                    onClick={() => setAmt(r.account_id, "l", r.loan.payable)}
-                  >
-                    Full
-                  </Button>
-                </Space.Compact>
-              );
-            },
-          },
-        ]
-      : []),
-  ];
+  // columns of the desktop table: widths add up to 100%, so nothing scrolls sideways
+  const cols = useMemo(() => {
+    const n = { key: "n", title: "#", width: "4%", render: (r, i) => i + 1 };
+    if (kind === "general")
+      return [
+        n,
+        {
+          key: "m",
+          title: "Member",
+          width: "25%",
+          render: (r) => memberCell(r),
+        },
+        {
+          key: "sv",
+          title: "Total savings",
+          width: "11%",
+          align: "right",
+          render: (r) => (
+            <span>
+              <b>{fmt(r.savings_balance)}</b>
+              <div style={{ color: "#888", fontSize: 11 }}>
+                M {fmt(r.mandatory_balance)} | A {fmt(r.additional_balance)}
+              </div>
+            </span>
+          ),
+        },
+        {
+          key: "s",
+          title: "Mandatory received",
+          width: "12%",
+          render: mandCell,
+        },
+        {
+          key: "a",
+          title: "Additional received",
+          width: "12%",
+          render: addCell,
+        },
+        {
+          key: "li",
+          title: "Loan installment",
+          width: "8%",
+          align: "right",
+          render: (r) => (r.loan ? fmt(r.loan.installment) : "-"),
+        },
+        {
+          key: "lo",
+          title: "Loan overdue",
+          width: "8%",
+          align: "right",
+          render: (r) => (r.loan ? redText(r.loan.arrears) : "-"),
+        },
+        {
+          key: "lp",
+          title: "Loan payable",
+          width: "8%",
+          align: "right",
+          render: (r) => (r.loan ? <b>{fmt(r.loan.payable)}</b> : "-"),
+        },
+        { key: "l", title: "Loan received", width: "12%", render: loanCell },
+      ];
+    if (kind === "dps")
+      return [
+        n,
+        {
+          key: "m",
+          title: "Member",
+          width: "30%",
+          render: (r) => memberCell(r),
+        },
+        {
+          key: "sv",
+          title: "Savings balance",
+          width: "14%",
+          align: "right",
+          render: (r) => <b>{fmt(r.savings_balance)}</b>,
+        },
+        {
+          key: "d",
+          title: "Installment",
+          width: "12%",
+          align: "right",
+          render: (r) => fmt(r.demand),
+        },
+        {
+          key: "ar",
+          title: "Arrears",
+          width: "12%",
+          align: "right",
+          render: (r) => redText(r.arrears),
+        },
+        {
+          key: "p",
+          title: "Payable",
+          width: "12%",
+          align: "right",
+          render: (r) => <b>{fmt(r.payable)}</b>,
+        },
+        { key: "s", title: "Received", width: "16%", render: mandCell },
+      ];
+    return [
+      n,
+      { key: "m", title: "Member", width: "40%", render: (r) => memberCell(r) },
+      {
+        key: "d",
+        title: "Deposit",
+        width: "20%",
+        align: "right",
+        render: (r) => fmt(r.demand),
+      },
+      { key: "s", title: "Received", width: "36%", render: mandCell },
+    ];
+  }, [kind]);
 
   return (
     <>
-      <Segmented
-        style={{ marginBottom: 12 }}
-        value={view}
-        onChange={setView}
-        options={[
-          { value: "vouchers", label: "Vouchers" },
-          { value: "fees", label: "Fees" },
-        ]}
-      />
       <Row gutter={[8, 8]} style={{ marginBottom: 12 }}>
         <Col xs={24} md={6}>
           <DatePicker
@@ -416,7 +625,7 @@ function CollectionEntry() {
 
       {ready && sheet && (
         <>
-          <Row gutter={[8, 8]} style={{ marginBottom: 12 }} align="middle">
+          <Row gutter={[8, 8]} style={{ marginBottom: 8 }} align="middle">
             <Col xs={24} md={8}>
               <Input
                 allowClear
@@ -426,7 +635,7 @@ function CollectionEntry() {
               />
             </Col>
             {isGeneral && (
-              <Col xs={24} md={8}>
+              <Col xs={24} md={9}>
                 <Segmented
                   block
                   value={view}
@@ -442,30 +651,102 @@ function CollectionEntry() {
                 />
               </Col>
             )}
-            <Col xs={24} md={8}>
+            <Col xs={24} md={7}>
               <Space wrap>
-                <Button onClick={fillAll}>Fill all payable</Button>
+                <Button onClick={fillAll}>Fill all</Button>
                 <Button onClick={() => setAmounts({})}>Clear</Button>
               </Space>
             </Col>
           </Row>
-          <div style={{ marginBottom: 8, color: "#555" }}>
-            {all.length} members | {isGeneral ? "mandatory" : "savings"} payable{" "}
-            <b>{fmt(payS)}</b>
+          <div style={{ marginBottom: 8, color: "#555", fontSize: 13 }}>
+            {all.length} members
+            {!isGeneral && (
+              <>
+                {" "}
+                | payable <b>{fmt(payS)}</b>
+              </>
+            )}
             {isGeneral && (
               <>
                 {" "}
                 | loan payable <b>{fmt(payL)}</b>
               </>
             )}
+            <span style={{ color: "#aaa" }}>
+              {" "}
+              | Enter or the arrow keys move to the next member
+            </span>
           </div>
 
-          <ResponsiveTable
-            columns={columns}
-            data={rows}
-            rowKey="account_id"
-            loading={isFetching}
-          />
+          {rows.length === 0 && (
+            <Alert type="warning" showIcon message="No members match." />
+          )}
+
+          {wide ? (
+            rows.length > 0 && (
+              <table
+                style={{
+                  width: "100%",
+                  tableLayout: "fixed",
+                  borderCollapse: "collapse",
+                  fontSize: 13,
+                  opacity: isFetching ? 0.6 : 1,
+                }}
+              >
+                <colgroup>
+                  {cols.map((c) => (
+                    <col key={c.key} style={{ width: c.width }} />
+                  ))}
+                </colgroup>
+                <thead>
+                  <tr>
+                    {cols.map((c) => (
+                      <th
+                        key={c.key}
+                        style={{
+                          position: "sticky",
+                          top: 64,
+                          zIndex: 3,
+                          background: "#fafafa",
+                          padding: "6px",
+                          textAlign: c.align || "left",
+                          fontWeight: 600,
+                          borderBottom: "2px solid #e8e8e8",
+                        }}
+                      >
+                        {c.title}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r, i) => (
+                    <Row
+                      key={r.account_id}
+                      cols={cols}
+                      r={r}
+                      i={i}
+                      v={amounts[r.account_id]}
+                      ctx={ctx}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            )
+          ) : (
+            <div style={{ display: "grid", gap: 8 }}>
+              {rows.map((r, i) => (
+                <MemberCard
+                  key={r.account_id}
+                  kind={kind}
+                  r={r}
+                  i={i}
+                  v={amounts[r.account_id]}
+                  ctx={ctx}
+                />
+              ))}
+            </div>
+          )}
 
           <div
             style={{
@@ -493,6 +774,11 @@ function CollectionEntry() {
                   : ""}{" "}
                 | {entered.length} members)
               </span>
+              {hasInvalid && (
+                <div style={{ color: "#cf1322", fontSize: 12 }}>
+                  Some amounts are more than allowed (shown in red).
+                </div>
+              )}
             </div>
             <Space wrap>
               <Input
@@ -505,7 +791,7 @@ function CollectionEntry() {
               <Button
                 type="primary"
                 size="large"
-                disabled={entered.length === 0}
+                disabled={entered.length === 0 || hasInvalid}
                 loading={save.isPending}
                 onClick={submit}
               >
@@ -640,6 +926,15 @@ function VoucherList() {
 
   return (
     <>
+      <Segmented
+        style={{ marginBottom: 12 }}
+        value={view}
+        onChange={setView}
+        options={[
+          { value: "vouchers", label: "Vouchers" },
+          { value: "fees", label: "Fees" },
+        ]}
+      />
       <Row gutter={[8, 8]} style={{ marginBottom: 16 }}>
         <Col xs={24} md={9}>
           <DatePicker.RangePicker
@@ -673,9 +968,16 @@ function VoucherList() {
         </Col>
       </Row>
 
-       {view === 'vouchers'
-        ? <ResponsiveTable columns={columns} data={data} loading={isFetching} />
-        : <FeeList range={range} productId={productId} />}
+      {view === "vouchers" ? (
+        <ResponsiveTable
+          columns={columns}
+          data={data}
+          loading={isFetching}
+          compact
+        />
+      ) : (
+        <FeeList range={range} productId={productId} />
+      )}
 
       <Modal
         open={!!viewId}
@@ -712,7 +1014,6 @@ function VoucherList() {
               rowKey="account_id"
               pagination={false}
               dataSource={detail.lines}
-              scroll={{ x: "max-content" }}
               columns={[
                 {
                   title: "No",

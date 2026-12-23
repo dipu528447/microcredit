@@ -50,7 +50,7 @@ export default function FeeList({ range, productId }) {
           <Tag key={k} color={k === 'dropout' ? 'orange' : 'green'}>{FEE_LABEL[k]}: {fmt(v)}</Tag>))}
         <Tag color="gold">Cash fees: {fmt(cash)}</Tag>
       </Space>
-      <ResponsiveTable columns={columns} data={data} loading={isFetching} />
+            <ResponsiveTable columns={columns} data={data} loading={isFetching} compact />
     </>
   );
 }

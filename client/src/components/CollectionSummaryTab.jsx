@@ -150,11 +150,10 @@ export default function CollectionSummaryTab() {
       <Table
         size="small"
         loading={isFetching}
-        pagination={{ pageSize: 50, hideOnSinglePage: true }}
+        pagination={false}
         rowKey={(r) => `${r.voucher_date}-${r.product_name}-${r.group_code}`}
         dataSource={data}
         columns={columns}
-        scroll={{ x: "max-content" }}
         locale={{ emptyText: "No collections in this period" }}
         summary={() =>
           data.length ? (

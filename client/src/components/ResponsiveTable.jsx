@@ -1,11 +1,13 @@
 import { Card, Grid, Table } from 'antd';
 
-export default function ResponsiveTable({ columns, data, rowKey = 'id', loading, onRowClick }) {
+export default function ResponsiveTable({ columns, data, rowKey = 'id', loading, onRowClick, compact = false }) {
   const screens = Grid.useBreakpoint();
 
   if (screens.md) {
     return <Table columns={columns} dataSource={data} rowKey={rowKey} loading={loading}
-                  pagination={{ pageSize: 20 }} scroll={{ x: 'max-content' }}
+                  size={compact ? 'small' : undefined}
+                  pagination={compact ? false : { pageSize: 20 }}
+                  scroll={compact ? undefined : { x: 'max-content' }}
                   onRow={(r) => ({ onClick: () => onRowClick?.(r) })} />;
   }
 
